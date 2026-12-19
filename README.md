@@ -8,25 +8,22 @@ Remove the drums from any song and get a drumless version back.
 
 Everything except the drums is left as it was: length, tempo, pitch, sample rate, channels, level, tags and cover art.
 
-## Installation
+## Getting started (Windows)
 
-Requires Python 3.10+ on Windows.
+1. Get the code: **Code → Download ZIP** on GitHub and extract it, or `git clone https://github.com/k0828aoc/Drumless.git`.
+2. Double-click **`Drumless.bat`**.
 
-```powershell
-git clone https://github.com/k0828aoc/Drumless.git
-cd Drumless
-python -m venv .venv
-.\.venv\Scripts\pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu126
-.\.venv\Scripts\pip install -r requirements.txt
-```
+That's it. Nothing needs to be installed beforehand, not even Python.
 
-No NVIDIA GPU? Install with plain `pip install torch torchaudio` instead. It runs on the CPU, but much more slowly.
+**The first launch sets everything up** in a console window: it downloads about 3 GB and takes several minutes, then opens the app. After that, `Drumless.bat` opens the app straight away. The installed app takes about 4 GB of disk space.
 
-The model (about 80 MB) is downloaded automatically on first use.
+- It uses your NVIDIA GPU if you have one (much faster); otherwise it runs on the CPU.
+- Everything is installed inside the project folder (`.tools\` and `.venv\`), so deleting the folder removes almost all of it. The one exception is the separation model (about 80 MB), which is saved in the Hugging Face cache in your user folder (`%USERPROFILE%\.cache\huggingface`).
+- If an update changes `requirements.txt`, the next launch installs what's missing.
 
 ## GUI (drag and drop)
 
-Double-click **`Drumless.bat`** in the project folder to open the app, then:
+Double-click **`Drumless.bat`** to open the app, then:
 
 1. Drag music files or whole folders onto the area at the top of the window (or click it to choose files). They appear in the list as **Ready**.
 2. Press **Start**. The output folder and format are read when you press Start, so you can still change them after adding files.
@@ -40,7 +37,7 @@ Double-click **`Drumless.bat`** in the project folder to open the app, then:
 
 ## Command line
 
-Open PowerShell in the project folder. Put quotes around file names that contain spaces or non-English characters.
+Run `Drumless.bat` once first so everything is installed. Then open PowerShell in the project folder. Put quotes around file names that contain spaces or non-English characters.
 
 ```powershell
 # One file; output goes next to it: song (drumless).mp3

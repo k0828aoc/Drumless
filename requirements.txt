@@ -1,4 +1,4 @@
-# Install torch with CUDA first (see README), then: pip install -r requirements.txt
+# Installed automatically by Drumless.bat (setup.ps1), which picks the CUDA or CPU build of torch.
 torch
 torchaudio
 demucs>=4.0.1
