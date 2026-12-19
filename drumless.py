@@ -40,6 +40,14 @@ COVER_ART_EXTS = {".mp3", ".m4a", ".flac"}
 OUTPUT_FALLBACK = {".wma": ".mp3", ".alac": ".m4a", ".webm": ".opus", ".mkv": ".flac", ".mka": ".flac"}
 
 
+# Keep ffmpeg from flashing a console window when run from the GUI.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+
+def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, **_NO_WINDOW, **kw)
+
+
 def ffmpeg_exe() -> str:
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
@@ -47,8 +55,7 @@ def ffmpeg_exe() -> str:
 
 def probe(path: Path) -> tuple[int, int]:
     """Return (sample_rate, channels) of the first audio stream."""
-    r = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)],
-                       capture_output=True, text=True, errors="replace")
+    r = _run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], text=True, errors="replace")
     m = re.search(r"Audio: .*?(\d+) Hz, ([^,]+)", r.stderr)
     if not m:
         raise RuntimeError(f"No audio stream found in {path}")
@@ -67,7 +74,7 @@ def decode(path: Path, sr: int) -> np.ndarray:
     """Decode any audio file to float32 stereo at `sr`, shape (2, n)."""
     cmd = [ffmpeg_exe(), "-v", "error", "-i", str(path), "-map", "0:a:0",
            "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"]
-    r = subprocess.run(cmd, capture_output=True)
+    r = _run(cmd)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.decode(errors="replace"))
     return np.frombuffer(r.stdout, dtype=np.float32).reshape(-1, 2).T.copy()
@@ -87,7 +94,7 @@ def encode(wav: np.ndarray, sr: int, out: Path, src: Path, out_sr: int, out_ch: 
         cmd += ["-id3v2_version", "3"]
     cmd.append(str(out))
     data = np.ascontiguousarray(wav.T, dtype=np.float32).tobytes()
-    r = subprocess.run(cmd, input=data, capture_output=True)
+    r = _run(cmd, input=data)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.decode(errors="replace"))
 
@@ -108,25 +115,69 @@ def load_model(name: str):
     return model
 
 
-def separate_drums(model, wav: np.ndarray, device: str, shifts: int, overlap: float) -> np.ndarray:
+class _ProgressShim:
+    """Stands in for the `tqdm` module inside demucs.apply to report progress.
+
+    apply_model makes one tqdm pass per shift; `passes` lets us map them onto 0..1.
+    """
+
+    def __init__(self, callback, passes: int):
+        self.callback, self.passes, self.done = callback, max(passes, 1), 0
+
+    def tqdm(self, iterable, **_):
+        items = list(iterable)
+        for i, item in enumerate(items, 1):
+            yield item
+            self.callback(min((self.done + i / len(items)) / self.passes, 1.0))
+        self.done += 1
+
+
+def separate_drums(model, wav: np.ndarray, device: str, shifts: int, overlap: float,
+                   progress=None) -> np.ndarray:
+    """Return the estimated drum stem, same shape as `wav`.
+
+    `progress`, if given, is called with a float in 0..1 as work advances.
+    """
     import torch
-    from demucs.apply import apply_model
+    import demucs.apply as dapply
 
     x = torch.from_numpy(wav)
     ref = x.mean(0)
     mean, std = ref.mean(), ref.std() + 1e-8
     x = (x - mean) / std
-    with torch.no_grad():
-        sources = apply_model(model, x[None], device=device, shifts=shifts,
-                              split=True, overlap=overlap, progress=True)[0]
+    saved = dapply.tqdm
+    if progress:
+        dapply.tqdm = _ProgressShim(progress, shifts)
+    try:
+        with torch.no_grad():
+            sources = dapply.apply_model(model, x[None], device=device, shifts=shifts,
+                                         split=True, overlap=overlap, progress=True)[0]
+    finally:
+        dapply.tqdm = saved
     drums = sources[model.sources.index("drums")] * std + mean
     return drums.cpu().numpy()
 
 
-def output_path(src: Path, out_dir: Path | None, fmt: str | None, suffix: str) -> Path:
+def process_file(model, src: Path, out: Path, device: str, shifts: int = 1,
+                 overlap: float = 0.25, drums_out: Path | None = None,
+                 progress=None) -> None:
+    """Write `src` with drums removed to `out` (and the drum stem to `drums_out`)."""
+    sr = model.samplerate
+    in_sr, in_ch = probe(src)
+    mix = decode(src, sr)
+    drums = separate_drums(model, mix, device, shifts, overlap, progress)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # No gain change: the original level is kept exactly as-is.
+    encode(mix - drums, sr, out, src, in_sr, in_ch)
+    if drums_out:
+        encode(drums, sr, drums_out, src, in_sr, in_ch)
+
+
+def output_path(src: Path, out_dir: Path | None, fmt: str | None,
+                suffix: str = "", prefix: str = "") -> Path:
     ext = ("." + fmt.lstrip(".")) if fmt else src.suffix.lower()
     ext = OUTPUT_FALLBACK.get(ext, ext)
-    return (out_dir or src.parent) / f"{src.stem}{suffix}{ext}"
+    return (out_dir or src.parent) / f"{prefix}{src.stem}{suffix}{ext}"
 
 
 def collect_inputs(paths: list[str]) -> list[Path]:
@@ -149,8 +200,8 @@ def main() -> int:
     ap.add_argument("-m", "--model", default="htdemucs_ft",
                     help="Demucs model: htdemucs_ft (best, default), htdemucs (faster), mdx_extra ...")
     ap.add_argument("-d", "--device", default=None, help="cuda / cpu (default: auto)")
-    ap.add_argument("--shifts", type=int, default=1,
-                    help="random-shift passes averaged together; 2-5 = slightly better, slower")
+    ap.add_argument("--shifts", type=int, default=3,
+                    help="random-shift passes averaged together (default 3; 1 = fastest, lower quality)")
     ap.add_argument("--overlap", type=float, default=0.25, help="segment overlap (default 0.25)")
     ap.add_argument("--keep-drums", action="store_true", help="also write the isolated drum stem")
     args = ap.parse_args()
@@ -166,25 +217,17 @@ def main() -> int:
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Loading model {args.model} on {device} ...")
     model = load_model(args.model)
-    sr = model.samplerate
 
     failed = 0
     for n, src in enumerate(files, 1):
         print(f"[{n}/{len(files)}] {src}")
         t0 = time.time()
         try:
-            in_sr, in_ch = probe(src)
-            mix = decode(src, sr)
-            drums = separate_drums(model, mix, device, args.shifts, args.overlap)
-            # No gain change: the original level is kept exactly as-is.
-            result = mix - drums
-
             out = output_path(src, args.out_dir, args.format, " (drumless)")
-            encode(result, sr, out, src, in_sr, in_ch)
+            dout = output_path(src, args.out_dir, args.format, " (drums)") if args.keep_drums else None
+            process_file(model, src, out, device, args.shifts, args.overlap, dout)
             print(f"    -> {out}  ({time.time() - t0:.1f}s)")
-            if args.keep_drums:
-                dout = output_path(src, args.out_dir, args.format, " (drums)")
-                encode(drums, sr, dout, src, in_sr, in_ch)
+            if dout:
                 print(f"    -> {dout}")
         except Exception as e:  # keep going with the rest of a batch
             failed += 1

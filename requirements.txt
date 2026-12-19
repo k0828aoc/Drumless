@@ -4,3 +4,4 @@ torchaudio
 demucs>=4.0.1
 imageio-ffmpeg
 numpy
+tkinterdnd2

@@ -26,8 +26,13 @@ dist/
 *.mka
 
 # Output / test folders
+Output/
 output/
 test_audio/
+
+# GUI local settings and log
+settings.json
+*.log
 
 # Model weights, if cached locally
 *.th
