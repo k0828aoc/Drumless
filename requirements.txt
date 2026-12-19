@@ -1,0 +1,6 @@
+# Install torch with CUDA first (see README), then: pip install -r requirements.txt
+torch
+torchaudio
+demucs>=4.0.1
+imageio-ffmpeg
+numpy
